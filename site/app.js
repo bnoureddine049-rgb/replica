@@ -1,4 +1,4 @@
-// Replica, version 0.4 : images IA (Worker Cloudflare), animation, export, éditeur multi-clips.
+// Replica, version 0.6 : images IA, animation, éditeur multi-clips (texte, musique, transitions), interface FR/AR.
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -31,7 +31,7 @@ function bindSeg(attr, cb) {
 }
 
 // État partagé entre les écrans (les médias importés restent en mémoire de la page)
-const state = { ratio: "9:16", name: "Sans titre", pid: null, clips: [], sel: null, vimg: null };
+const state = { ratio: "9:16", name: "Sans titre", pid: null, clips: [], sel: null, vimg: null, music: null, musicVol: 0.4 };
 
 // Service d'images : Worker Cloudflare (FLUX.1 schnell via Workers AI)
 const AI_URL = "https://replica-ai.bnoureddine049.workers.dev";
@@ -219,7 +219,7 @@ const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const loadVideo = (url) => new Promise((ok, no) => { const v = document.createElement("video"); v.preload = "auto"; v.playsInline = true; v.onloadeddata = () => ok(v); v.onerror = () => no(new Error("Vidéo illisible.")); v.src = url; });
 const loadImage = (url) => new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error("Image illisible.")); i.src = url; });
 const seek = (m, t) => new Promise((ok) => { if (Math.abs(m.currentTime - t) < 0.05) return ok(); m.onseeked = ok; m.currentTime = t; setTimeout(ok, 1500); });
-const newClip = (name, type, url, dur) => ({ id: uid(), name, type, url, dur, in: 0, out: dur, text: "", pos: "bottom" });
+const newClip = (name, type, url, dur) => ({ id: uid(), name, type, url, dur, in: 0, out: dur, text: "", pos: "bottom", trans: "none" });
 
 function drawText(ctx, W, H, k) {
   if (!k.text) return;
@@ -230,25 +230,85 @@ function drawText(ctx, W, H, k) {
   ctx.strokeText(k.text, W / 2, y); ctx.fillText(k.text, W / 2, y);
 }
 
-// Assemble tous les clips dans l'ordre, avec leur son, et enregistre le résultat
+const MUS = { Aucune: null, Calme: "calm", Dynamique: "beat", Mystère: "mystery" };
+const TRANS_KEY = { Aucune: "none", Fondu: "fade", Glissement: "slide", Zoom: "zoom" };
+const TRANS = 0.5; // durée d'une transition, en secondes
+const musLabel = () => (!state.music ? "Aucune" : state.music.kind === "gen" ? Object.keys(MUS).find((k) => MUS[k] === state.music.id) : "");
+
+// Musiques créées par le téléphone (donc libres de droits) : accords La mineur, Fa, Do, Sol sur 16 secondes, répétées en boucle
+const midi = (n) => 440 * 2 ** ((n - 69) / 12);
+const CHORDS = [[57, 60, 64], [53, 57, 60], [48, 52, 55], [55, 59, 62]];
+function tone(o, t, d, f, type, v, a = 0.05, r = 0.3) {
+  const osc = o.createOscillator(), g = o.createGain(); osc.type = type; osc.frequency.value = f;
+  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(v, t + a); g.gain.setValueAtTime(v, t + Math.max(a, d - r)); g.gain.linearRampToValueAtTime(0, t + d);
+  osc.connect(g).connect(o.destination); osc.start(t); osc.stop(t + d + 0.05);
+}
+function hat(o, t) {
+  const b = o.createBuffer(1, 2205, 44100), x = b.getChannelData(0); for (let i = 0; i < x.length; i++) x[i] = (Math.random() * 2 - 1) * (1 - i / x.length);
+  const s = o.createBufferSource(), g = o.createGain(), f = o.createBiquadFilter(); f.type = "highpass"; f.frequency.value = 6000; g.gain.value = 0.05;
+  s.buffer = b; s.connect(f).connect(g).connect(o.destination); s.start(t);
+}
+function kick(o, t) {
+  const osc = o.createOscillator(), g = o.createGain(); osc.frequency.setValueAtTime(140, t); osc.frequency.exponentialRampToValueAtTime(45, t + 0.15);
+  g.gain.setValueAtTime(0.5, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.25); osc.connect(g).connect(o.destination); osc.start(t); osc.stop(t + 0.3);
+}
+function genTrack(id) {
+  const o = new OfflineAudioContext(1, 44100 * 16, 44100);
+  CHORDS.forEach((ch, i) => {
+    const t = i * 4;
+    if (id === "calm") { ch.forEach((n) => tone(o, t, 4.2, midi(n), "triangle", 0.07, 1.2, 1.2)); tone(o, t, 4.2, midi(ch[0] - 12), "sine", 0.1, 0.5, 1); }
+    if (id === "mystery") {
+      ch.forEach((n, j) => tone(o, t, 4.2, midi(n - 12) * (1 + j * 0.003), "sawtooth", 0.025, 1.5, 1.5));
+      tone(o, t + 1 + i * 0.5, 1.6, midi(ch[2] + 24), "sine", 0.06, 0.02, 1.4); tone(o, t + 2.6, 1.4, midi(ch[1] + 31), "sine", 0.04, 0.02, 1.2);
+    }
+    if (id === "beat") for (let b = 0; b < 8; b++) {
+      const bt = t + b * 0.5; if (b % 2 === 0) kick(o, bt); hat(o, bt + 0.25);
+      tone(o, bt, 0.4, midi(ch[b % 3] + 12), "triangle", 0.06, 0.01, 0.2); if (b % 4 === 0) tone(o, bt, 1.9, midi(ch[0] - 12), "sine", 0.18, 0.01, 0.3);
+    }
+  });
+  return o.startRendering();
+}
+const musicCache = new Map();
+async function musicBuffer(ac) {
+  const m = state.music; if (!m) return null; const key = m.kind === "gen" ? m.id : m.url;
+  if (!musicCache.has(key)) musicCache.set(key, m.kind === "gen" ? await genTrack(m.id) : await ac.decodeAudioData(await (await fetch(m.url)).arrayBuffer()));
+  return musicCache.get(key);
+}
+
+// Assemble tous les clips dans l'ordre, avec leur son, la musique et les transitions, et enregistre le résultat
 async function renderMontage(onProgress) {
-  const [W, H] = RATIOS[state.ratio].px, c = document.createElement("canvas"); c.width = W; c.height = H;
-  const ctx = c.getContext("2d"), total = totalLen(), ac = new (window.AudioContext || window.webkitAudioContext)(), dest = ac.createMediaStreamDestination();
+  const [W, H] = RATIOS[state.ratio].px, c = document.createElement("canvas"), prev = document.createElement("canvas");
+  c.width = prev.width = W; c.height = prev.height = H;
+  const ctx = c.getContext("2d"), pctx = prev.getContext("2d"), total = totalLen(), ac = new (window.AudioContext || window.webkitAudioContext)(), dest = ac.createMediaStreamDestination();
   await ac.resume(); const media = new Map();
   for (const k of state.clips) {
     const m = k.type === "video" ? await loadVideo(k.url) : await loadImage(k.url);
     if (k.type === "video") ac.createMediaElementSource(m).connect(dest);
     media.set(k.id, m);
   }
-  const draw = (k, m) => {
+  const music = await musicBuffer(ac); pctx.fillStyle = "#000"; pctx.fillRect(0, 0, W, H);
+  const draw = (k, m, el) => {
+    const tp = k.trans !== "none" && el < TRANS ? (el / TRANS) ** 2 * (3 - 2 * (el / TRANS)) : 1;
     const w0 = k.type === "video" ? m.videoWidth : m.naturalWidth, h0 = k.type === "video" ? m.videoHeight : m.naturalHeight, s = Math.max(W / w0, H / h0);
-    ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H); ctx.drawImage(m, (W - w0 * s) / 2, (H - h0 * s) / 2, w0 * s, h0 * s); drawText(ctx, W, H, k);
+    ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
+    if (tp < 1 && k.trans === "slide") ctx.drawImage(prev, 0, 0);
+    ctx.save();
+    if (tp < 1 && k.trans === "slide") ctx.translate((1 - tp) * W, 0);
+    if (tp < 1 && k.trans === "zoom") { const z = 1.3 - 0.3 * tp; ctx.translate(W / 2, H / 2); ctx.scale(z, z); ctx.translate(-W / 2, -H / 2); }
+    if (tp < 1 && (k.trans === "fade" || k.trans === "zoom")) ctx.globalAlpha = tp;
+    ctx.drawImage(m, (W - w0 * s) / 2, (H - h0 * s) / 2, w0 * s, h0 * s); drawText(ctx, W, H, k); ctx.restore();
   };
   const mime = recordMime(), stream = new MediaStream([...c.captureStream(30).getVideoTracks(), ...dest.stream.getAudioTracks()]);
   const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 6e6 } : {}), chunks = [];
   rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
   const stopped = new Promise((ok) => (rec.onstop = ok));
-  draw(state.clips[0], media.get(state.clips[0].id)); rec.start(); let done = 0;
+  draw(state.clips[0], media.get(state.clips[0].id), 0); rec.start(); let done = 0;
+  if (music) { // la musique tourne en boucle, puis s'éteint sur la dernière seconde et demie
+    const g = ac.createGain(), src = ac.createBufferSource(), t0 = ac.currentTime, v = state.musicVol;
+    src.buffer = music; src.loop = true; src.connect(g).connect(dest);
+    g.gain.setValueAtTime(v, t0); g.gain.setValueAtTime(v, t0 + Math.max(0, total - 1.5)); g.gain.linearRampToValueAtTime(0, t0 + total);
+    src.start(); src.stop(t0 + total + 0.3);
+  }
   for (const k of state.clips) {
     const m = media.get(k.id), len = clipLen(k);
     if (k.type === "video") { await seek(m, k.in); await m.play(); }
@@ -256,13 +316,13 @@ async function renderMontage(onProgress) {
     await new Promise((ok) => {
       const tick = (now) => {
         const el = (now - t0) / 1000, end = k.type === "video" ? m.currentTime >= k.out || el > len + 1 : el >= len;
-        draw(k, m); onProgress(Math.min(1, (done + Math.min(el, len)) / total));
+        draw(k, m, el); onProgress(Math.min(1, (done + Math.min(el, len)) / total));
         end ? ok() : requestAnimationFrame(tick);
       };
       requestAnimationFrame(tick);
     });
     if (k.type === "video") m.pause();
-    done += len;
+    pctx.drawImage(c, 0, 0); done += len;
   }
   await wait(150); rec.stop(); await stopped; ac.close();
   const type = rec.mimeType || mime || "video/webm";
@@ -282,6 +342,11 @@ views.editor = {
           <div><span class="lbl">Format</span>${seg("ratio", Object.keys(RATIOS), state.ratio)}</div>
           <div><label class="btn" for="efile">Importer des clips</label><input id="efile" type="file" accept="video/*,image/*" multiple hidden></div>
           <div id="cpanel"></div>
+          <div class="card panel"><strong>Musique</strong>${seg("mus", Object.keys(MUS), musLabel())}
+            <div><label class="btn mini" for="mfile">Importer ma musique</label><input id="mfile" type="file" accept="audio/*" hidden> <span class="note" id="mname">${state.music?.kind === "file" ? esc(state.music.name) : ""}</span></div>
+            <div><label>Volume : <span id="mvv">${Math.round(state.musicVol * 100)}</span> %</label><input id="mvol" type="range" min="0" max="100" value="${Math.round(state.musicVol * 100)}"></div>
+            <button id="mplay" class="btn mini" type="button">Écouter</button>
+            <p class="note">Les musiques proposées sont créées par votre téléphone (libres de droits). Pour vos propres fichiers, vérifiez que vous avez le droit de les utiliser. La musique se mélange au son des vidéos et s’éteint doucement à la fin.</p></div>
           <button id="eexp" class="btn primary" type="button">Exporter le montage</button>
           <div id="eresult"></div>
           <button id="esave" class="btn" type="button">Enregistrer dans la bibliothèque</button>
@@ -313,6 +378,8 @@ views.editor = {
       p.innerHTML = `<div class="card panel"><strong>${esc(c.name)}</strong>${trim}
         <div><label for="ctext">Texte sur le clip</label><input id="ctext" type="text" maxlength="80" value="${esc(c.text)}"></div>
         <div><span class="lbl">Position du texte</span>${seg("pos", Object.keys(POS), Object.keys(POS).find((k) => POS[k] === c.pos))}</div>
+        <div><span class="lbl">Transition d’entrée</span>${seg("tr", Object.keys(TRANS_KEY), Object.keys(TRANS_KEY).find((k) => TRANS_KEY[k] === (c.trans || "none")))}
+          <p class="note" style="margin:6px 0 0">Les transitions apparaissent dans la vidéo exportée, pas dans l’aperçu.</p></div>
         <div class="row" style="margin:0"><button id="cl" class="btn mini" type="button">◀ Reculer</button><button id="cr" class="btn mini" type="button">Avancer ▶</button><button id="cdel" class="btn mini danger" type="button">Supprimer</button></div></div>`;
       const upd = () => { $(`[data-c="${c.id}"]`)?.style.setProperty("--d", clipLen(c)); $("#etotal").textContent = `· ${fmt(totalLen())}`; };
       if (c.type === "video") {
@@ -322,6 +389,7 @@ views.editor = {
       } else { $("#rdur").oninput = (e) => { c.dur = +e.target.value; c.out = c.dur; $("#vdur").textContent = c.dur; upd(); }; }
       $("#ctext").oninput = (e) => { c.text = e.target.value; setOv(c); $(`[data-c="${c.id}"]`).textContent = c.text || c.name; };
       bindSeg("pos", (v) => { c.pos = POS[v]; setOv(c); });
+      bindSeg("tr", (v) => { c.trans = TRANS_KEY[v]; });
       const move = (d) => { const i = state.clips.indexOf(c), j = i + d; if (j < 0 || j >= state.clips.length) return; [state.clips[i], state.clips[j]] = [state.clips[j], state.clips[i]]; timeline(); };
       $("#cl").onclick = () => move(-1); $("#cr").onclick = () => move(1);
       $("#cdel").onclick = () => { URL.revokeObjectURL(c.url); state.clips = state.clips.filter((x) => x !== c); state.sel = state.clips.at(-1)?.id ?? null; timeline(); panel(); preview(); };
@@ -338,6 +406,24 @@ views.editor = {
         } catch (err) { toast(`${f.name} : ${err.message}`); }
       }
       e.target.value = ""; timeline(); panel(); preview();
+    };
+    let pv = null; // écoute de la musique choisie
+    const stopPv = () => { if (pv) { pv.src.stop(); pv.ac.close(); pv = null; $("#mplay").textContent = "Écouter"; } };
+    addEventListener("hashchange", stopPv, { once: true });
+    bindSeg("mus", (v) => { stopPv(); state.music = MUS[v] ? { kind: "gen", id: MUS[v] } : null; $("#mname").textContent = ""; });
+    $("#mfile").onchange = (e) => {
+      const f = e.target.files[0]; if (!f) return; stopPv();
+      state.music = { kind: "file", name: f.name, url: URL.createObjectURL(f) }; $("#mname").textContent = f.name;
+      $$("[data-mus]").forEach((x) => x.setAttribute("aria-checked", "false")); e.target.value = "";
+    };
+    $("#mvol").oninput = (e) => { state.musicVol = e.target.value / 100; $("#mvv").textContent = e.target.value; if (pv) pv.g.gain.value = state.musicVol; };
+    $("#mplay").onclick = async () => {
+      if (pv) return stopPv(); if (!state.music) return toast("Choisissez d’abord une musique.");
+      const ac = new (window.AudioContext || window.webkitAudioContext)(); await ac.resume();
+      try {
+        const g = ac.createGain(), src = ac.createBufferSource(); g.gain.value = state.musicVol; src.buffer = await musicBuffer(ac); src.loop = true;
+        src.connect(g).connect(ac.destination); src.start(); pv = { ac, src, g }; $("#mplay").textContent = "Arrêter";
+      } catch { ac.close(); toast("Musique illisible."); }
     };
     $("#eexp").onclick = async () => {
       if (!state.clips.length) return toast("Importez d’abord un clip.");

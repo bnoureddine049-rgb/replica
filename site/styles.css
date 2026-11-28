@@ -107,3 +107,10 @@ input[type="range"] { width: 100%; accent-color: var(--mint); }
 .ov { position: absolute; left: 5%; right: 5%; text-align: center; color: #fff; font-weight: 700; font-size: 1.15rem; line-height: 1.2;
   text-shadow: 0 0 4px #000, 0 1px 3px #000; pointer-events: none; }
 .ov.top { top: 8%; } .ov.center { top: 50%; transform: translateY(-50%); } .ov.bottom { bottom: 8%; }
+
+/* Langue : bouton, sens d'écriture */
+.side { position: relative; }
+.langbtn { position: absolute; top: 14px; inset-inline-end: 18px; z-index: 6; }
+@media (min-width: 900px) { .langbtn { inset-inline-end: 12px; } }
+textarea, input[type="text"] { unicode-bidi: plaintext; text-align: start; }
+.track, .frame, input[type="range"] { direction: ltr; }
