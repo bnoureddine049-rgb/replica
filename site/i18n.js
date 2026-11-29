@@ -53,6 +53,11 @@ const AR = {
   "Transition d’entrée": "انتقال الدخول", "Fondu": "تلاشٍ", "Glissement": "انزلاق", "Zoom": "تقريب",
   "Les musiques proposées sont créées par votre téléphone (libres de droits). Pour vos propres fichiers, vérifiez que vous avez le droit de les utiliser. La musique se mélange au son des vidéos et s’éteint doucement à la fin.": "الموسيقى المقترحة يولّدها هاتفك (بلا حقوق نشر). عند استيراد ملفاتك تأكد أن لديك حق استخدامها. تُمزج الموسيقى مع صوت الفيديوهات وتخفت تدريجيًا في النهاية.",
   "Les transitions apparaissent dans la vidéo exportée, pas dans l’aperçu.": "تظهر الانتقالات في الفيديو المُصدَّر وليس في المعاينة.",
+  "Sous-titres automatiques": "ترجمة نصية تلقائية", "Langue parlée": "اللغة المنطوقة", "Arabe": "العربية", "Langue française": "الفرنسية", "Anglais": "الإنجليزية", "Détection auto": "اكتشاف تلقائي",
+  "Générer les sous-titres": "توليد الترجمة النصية", "Préparation de l’audio…": "جارٍ تحضير الصوت…", "Chargement du modèle…": "جارٍ تحميل النموذج…", "Modèle prêt.": "النموذج جاهز.",
+  "Transcription en cours… (peut prendre une minute)": "جارٍ تفريغ الكلام… (قد يستغرق دقيقة)",
+  "Sous-titres prêts. Vérifiez-les avant l’export.": "الترجمة جاهزة. راجعها قبل التصدير.", "Aucune parole détectée.": "لم يُكتشف أي كلام.", "Impossible de lire le son de ce clip.": "تعذّر قراءة صوت هذا المقطع.",
+  "Le modèle de reconnaissance (environ 80 Mo) se télécharge une seule fois, puis reste sur votre téléphone. Réglez d’abord Début et Fin. L’arabe standard est bien reconnu, les dialectes beaucoup moins : corrigez le texte si besoin.": "يُنزَّل نموذج التعرف على الكلام (نحو 80 MB) مرة واحدة ثم يبقى على هاتفك. اضبط البداية والنهاية أولًا. العربية الفصحى تُفهم جيدًا أما اللهجات فأقل بكثير: صحّح النص عند الحاجة.",
   "Replica, accueil": "Replica، الرئيسية", "Navigation principale": "التنقل الرئيسي", "Quota du jour": "حصة اليوم", "Image à animer": "الصورة المراد تحريكها",
   "Description vide.": "الوصف فارغ.", "Description trop longue (400 caractères max).": "الوصف طويل جدًا (400 حرف كحد أقصى).",
   "Origine non autorisée.": "مصدر غير مسموح.", "Erreur du service d’images.": "خطأ في خدمة الصور.",
@@ -66,6 +71,8 @@ const RULES = [
   [/^Export… (\d+) %$/, "جارٍ التصدير… $1 %"],
   [/^Télécharger \((\w+), (\d+×\d+)\)$/, "تحميل ($1، $2)"],
   [/^Animation (\d+)$/, "تحريك $1"],
+  [/^Téléchargement du modèle… (\d+) %$/, "جارٍ تنزيل النموذج… $1 %"],
+  [/^Sous-titres impossibles : (.*)$/, "تعذّر إنشاء الترجمة : $1"],
   [/^Export impossible : (.*)$/, "تعذّر التصدير : $1"],
 ];
 const tr = (s) => {

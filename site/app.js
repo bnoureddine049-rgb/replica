@@ -1,4 +1,4 @@
-// Replica, version 0.6 : images IA, animation, éditeur multi-clips (texte, musique, transitions), interface FR/AR.
+// Replica, version 0.7 : images IA, animation, éditeur multi-clips (texte, musique, transitions, sous-titres automatiques), interface FR/AR.
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -87,7 +87,7 @@ views.image = {
       <div class="row">
         <div><span class="lbl">Format</span>${seg("ratio", Object.keys(RATIOS), state.ratio)}</div>
         <div style="flex:1;min-width:180px"><label for="style">Style</label>
-          <select id="style"><option>Photo réaliste</option><option>Illustration</option><option>Cinéma</option><option>Dessin animé</option></select></div>
+          <select id="style"><option value="Photo réaliste">Photo réaliste</option><option value="Illustration">Illustration</option><option value="Cinéma">Cinéma</option><option value="Dessin animé">Dessin animé</option></select></div>
       </div>
       <button id="gen" class="btn primary" type="button"></button>
       <p class="note" style="margin-top:10px">Images générées par IA. Le service est gratuit et limité : le quota du jour est partagé. Format carré, recadré selon le format choisi.</p>
@@ -226,9 +226,39 @@ function drawText(ctx, W, H, k) {
   let fs = Math.round(W / 12); ctx.font = `700 ${fs}px sans-serif`;
   while (ctx.measureText(k.text).width > W * 0.9 && fs > 18) { fs -= 2; ctx.font = `700 ${fs}px sans-serif`; }
   ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.lineJoin = "round"; ctx.lineWidth = fs / 6; ctx.strokeStyle = "#000"; ctx.fillStyle = "#fff";
-  const y = { top: H * 0.12, center: H / 2, bottom: H * 0.88 }[k.pos || "bottom"];
+  const y = { top: H * 0.12, center: H / 2, bottom: k.subs?.length ? H * 0.72 : H * 0.88 }[k.pos || "bottom"];
   ctx.strokeText(k.text, W / 2, y); ctx.fillText(k.text, W / 2, y);
 }
+
+/* Sous-titres automatiques : Whisper (Transformers.js) tourne dans le navigateur ; le modèle (~80 Mo) est téléchargé une fois puis gardé */
+const ASR_LIB = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.6.1/dist/transformers.min.js";
+const ASR_MODEL = "onnx-community/whisper-base";
+const LANGS = { Arabe: "arabic", "Langue française": "french", Anglais: "english", "Détection auto": null };
+let asr = null, asrProgress = () => {};
+function loadAsr() {
+  asr ||= import(ASR_LIB).then(({ pipeline, env }) => { env.allowLocalModels = false; return pipeline("automatic-speech-recognition", ASR_MODEL, { device: "wasm", progress_callback: (p) => asrProgress(p) }); });
+  asr.catch(() => (asr = null)); return asr;
+}
+async function clipAudio16k(c) { // son du clip (entre Début et Fin), mono 16 kHz
+  try {
+    const a = await new OfflineAudioContext(1, 16000, 16000).decodeAudioData(await (await fetch(c.url)).arrayBuffer()), ch = a.getChannelData(0);
+    return ch.slice(Math.floor(c.in * 16000), Math.min(ch.length, Math.ceil(c.out * 16000)));
+  } catch { throw new Error("Impossible de lire le son de ce clip."); }
+}
+function drawSub(ctx, W, H, k, t) {
+  const s = k.subs?.find((x) => t >= x.s && t < x.e); if (!s) return;
+  const fs = Math.round(W / 17), lh = fs * 1.25, lines = []; let cur = "";
+  ctx.font = `700 ${fs}px sans-serif`;
+  for (const w of s.text.split(/\s+/)) { const n = cur ? cur + " " + w : w; if (cur && ctx.measureText(n).width > W * 0.88) { lines.push(cur); cur = w; } else cur = n; }
+  lines.push(cur);
+  ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.lineJoin = "round"; ctx.lineWidth = fs / 5; ctx.strokeStyle = "#000"; ctx.fillStyle = "#fff";
+  lines.slice(-3).forEach((l, i, a) => { const y = H * 0.93 - (a.length - 1 - i) * lh; ctx.strokeText(l, W / 2, y); ctx.fillText(l, W / 2, y); });
+}
+const subsHTML = (c) => c.type !== "video" ? "" : `<div class="card panel"><strong>Sous-titres automatiques</strong>
+  <div><label for="slang">Langue parlée</label><select id="slang">${Object.keys(LANGS).map((l) => `<option value="${l}">${l}</option>`).join("")}</select></div>
+  <button id="stt" class="btn mini" type="button">Générer les sous-titres</button><div class="note" id="sprog"></div>
+  <div id="slist" class="panel">${(c.subs || []).map((x, i) => `<div class="srow"><small>${fmt(Math.max(0, x.s - c.in))}</small><input type="text" data-si="${i}" value="${esc(x.text)}"><button class="btn mini danger" data-sd="${i}" type="button">✕</button></div>`).join("")}</div>
+  <p class="note">Le modèle de reconnaissance (environ 80 Mo) se télécharge une seule fois, puis reste sur votre téléphone. Réglez d’abord Début et Fin. L’arabe standard est bien reconnu, les dialectes beaucoup moins : corrigez le texte si besoin.</p></div>`;
 
 const MUS = { Aucune: null, Calme: "calm", Dynamique: "beat", Mystère: "mystery" };
 const TRANS_KEY = { Aucune: "none", Fondu: "fade", Glissement: "slide", Zoom: "zoom" };
@@ -296,7 +326,7 @@ async function renderMontage(onProgress) {
     if (tp < 1 && k.trans === "slide") ctx.translate((1 - tp) * W, 0);
     if (tp < 1 && k.trans === "zoom") { const z = 1.3 - 0.3 * tp; ctx.translate(W / 2, H / 2); ctx.scale(z, z); ctx.translate(-W / 2, -H / 2); }
     if (tp < 1 && (k.trans === "fade" || k.trans === "zoom")) ctx.globalAlpha = tp;
-    ctx.drawImage(m, (W - w0 * s) / 2, (H - h0 * s) / 2, w0 * s, h0 * s); drawText(ctx, W, H, k); ctx.restore();
+    ctx.drawImage(m, (W - w0 * s) / 2, (H - h0 * s) / 2, w0 * s, h0 * s); drawText(ctx, W, H, k); drawSub(ctx, W, H, k, k.type === "video" ? m.currentTime : 0); ctx.restore();
   };
   const mime = recordMime(), stream = new MediaStream([...c.captureStream(30).getVideoTracks(), ...dest.stream.getAudioTracks()]);
   const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 6e6 } : {}), chunks = [];
@@ -358,10 +388,14 @@ views.editor = {
   bind() {
     const sel = () => state.clips.find((x) => x.id === state.sel);
     const setOv = (c) => { $("#eframe .ov")?.remove(); if (c?.text) $("#eframe").insertAdjacentHTML("beforeend", `<div class="ov ${c.pos}">${esc(c.text)}</div>`); };
+    const bindCap = (c) => {
+      $("#eframe .cap")?.remove(); const v = $("#eframe video");
+      if (v && c?.subs?.length) v.ontimeupdate = () => { const s = c.subs.find((x) => v.currentTime >= x.s && v.currentTime < x.e); $("#eframe .cap")?.remove(); if (s) $("#eframe").insertAdjacentHTML("beforeend", `<div class="cap">${esc(s.text)}</div>`); };
+    };
     const preview = () => {
       const c = sel();
       $("#eframe").innerHTML = !c ? `<p>Importez un clip pour voir l’aperçu.</p>` : c.type === "video" ? `<video src="${c.url}#t=${c.in},${c.out}" controls playsinline></video>` : `<img src="${c.url}" alt="${esc(c.name)}">`;
-      setOv(c);
+      setOv(c); bindCap(c);
     };
     const timeline = () => {
       $("#etotal").textContent = state.clips.length ? `· ${fmt(totalLen())}` : "";
@@ -381,6 +415,7 @@ views.editor = {
         <div><span class="lbl">Transition d’entrée</span>${seg("tr", Object.keys(TRANS_KEY), Object.keys(TRANS_KEY).find((k) => TRANS_KEY[k] === (c.trans || "none")))}
           <p class="note" style="margin:6px 0 0">Les transitions apparaissent dans la vidéo exportée, pas dans l’aperçu.</p></div>
         <div class="row" style="margin:0"><button id="cl" class="btn mini" type="button">◀ Reculer</button><button id="cr" class="btn mini" type="button">Avancer ▶</button><button id="cdel" class="btn mini danger" type="button">Supprimer</button></div></div>`;
+      p.insertAdjacentHTML("beforeend", subsHTML(c));
       const upd = () => { $(`[data-c="${c.id}"]`)?.style.setProperty("--d", clipLen(c)); $("#etotal").textContent = `· ${fmt(totalLen())}`; };
       if (c.type === "video") {
         $("#rin").oninput = (e) => { c.in = Math.min(+e.target.value, c.out - 0.2); $("#vin").textContent = c.in.toFixed(1); upd(); };
@@ -390,6 +425,24 @@ views.editor = {
       $("#ctext").oninput = (e) => { c.text = e.target.value; setOv(c); $(`[data-c="${c.id}"]`).textContent = c.text || c.name; };
       bindSeg("pos", (v) => { c.pos = POS[v]; setOv(c); });
       bindSeg("tr", (v) => { c.trans = TRANS_KEY[v]; });
+      if (c.type === "video") {
+        $$("[data-si]").forEach((i) => (i.oninput = (e) => (c.subs[+i.dataset.si].text = e.target.value)));
+        $$("[data-sd]").forEach((b) => (b.onclick = () => { c.subs.splice(+b.dataset.sd, 1); panel(); bindCap(c); }));
+        $("#stt").onclick = async () => {
+          const btn = $("#stt"), prog = $("#sprog"), lang = LANGS[$("#slang").value]; btn.disabled = true;
+          asrProgress = (e) => { if (e.status === "progress" && e.total) prog.textContent = `Téléchargement du modèle… ${Math.round(e.progress)} %`; else if (e.status === "ready") prog.textContent = "Modèle prêt."; };
+          try {
+            prog.textContent = "Préparation de l’audio…"; const audio = await clipAudio16k(c);
+            prog.textContent = "Chargement du modèle…"; const model = await loadAsr();
+            prog.textContent = "Transcription en cours… (peut prendre une minute)";
+            const out = await model(audio, { return_timestamps: true, chunk_length_s: 30, stride_length_s: 5, ...(lang ? { language: lang, task: "transcribe" } : {}) });
+            c.subs = (out.chunks || []).map((x) => ({ s: c.in + x.timestamp[0], e: c.in + (x.timestamp[1] ?? c.out - c.in), text: x.text.trim() })).filter((x) => x.text);
+            if (!c.subs.length) throw new Error("Aucune parole détectée.");
+            panel(); bindCap(c); toast("Sous-titres prêts. Vérifiez-les avant l’export.");
+          } catch (err) { prog.textContent = ""; toast("Sous-titres impossibles : " + err.message); }
+          btn.disabled = false;
+        };
+      }
       const move = (d) => { const i = state.clips.indexOf(c), j = i + d; if (j < 0 || j >= state.clips.length) return; [state.clips[i], state.clips[j]] = [state.clips[j], state.clips[i]]; timeline(); };
       $("#cl").onclick = () => move(-1); $("#cr").onclick = () => move(1);
       $("#cdel").onclick = () => { URL.revokeObjectURL(c.url); state.clips = state.clips.filter((x) => x !== c); state.sel = state.clips.at(-1)?.id ?? null; timeline(); panel(); preview(); };

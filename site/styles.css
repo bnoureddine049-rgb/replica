@@ -114,3 +114,10 @@ input[type="range"] { width: 100%; accent-color: var(--mint); }
 @media (min-width: 900px) { .langbtn { inset-inline-end: 12px; } }
 textarea, input[type="text"] { unicode-bidi: plaintext; text-align: start; }
 .track, .frame, input[type="range"] { direction: ltr; }
+
+/* Sous-titres */
+.cap { position: absolute; left: 5%; right: 5%; bottom: 8%; text-align: center; color: #fff; font-weight: 700; font-size: 1rem; line-height: 1.25;
+  text-shadow: 0 0 4px #000, 0 1px 3px #000; pointer-events: none; }
+.srow { display: flex; gap: 8px; align-items: center; }
+.srow input { flex: 1; min-width: 0; }
+.srow small { color: var(--mute); min-width: 34px; }
