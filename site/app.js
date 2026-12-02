@@ -1,4 +1,4 @@
-// Replica, version 0.7 : images IA, animation, éditeur multi-clips (texte, musique, transitions, sous-titres automatiques), interface FR/AR.
+// Replica, version 1.0 : images IA, animation, éditeur multi-clips (texte, musique, transitions, sous-titres automatiques, voix off), interface FR/AR.
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -31,22 +31,33 @@ function bindSeg(attr, cb) {
 }
 
 // État partagé entre les écrans (les médias importés restent en mémoire de la page)
-const state = { ratio: "9:16", name: "Sans titre", pid: null, clips: [], sel: null, vimg: null, music: null, musicVol: 0.4 };
+const state = { ratio: "9:16", name: "Sans titre", pid: null, clips: [], sel: null, vimg: null, music: null, musicVol: 0.4, voice: null, quality: "720p" };
 
 // Service d'images : Worker Cloudflare (FLUX.1 schnell via Workers AI)
 const AI_URL = "https://replica-ai.bnoureddine049.workers.dev";
 const STYLE_HINT = { "Photo réaliste": "photorealistic, high detail", "Illustration": "digital illustration", "Cinéma": "cinematic lighting, film still", "Dessin animé": "cartoon style, bold colors" };
 
 // Réduit l'image reçue (JPEG 768 px) pour économiser le stockage local
-const shrink = (src) => new Promise((ok) => {
+const shrink = (src, max = 768) => new Promise((ok) => {
   const i = new Image();
   i.onload = () => {
-    const s = Math.min(1, 768 / Math.max(i.width, i.height)), c = document.createElement("canvas");
+    const s = Math.min(1, max / Math.max(i.width, i.height)), c = document.createElement("canvas");
     c.width = Math.round(i.width * s); c.height = Math.round(i.height * s);
     c.getContext("2d").drawImage(i, 0, 0, c.width, c.height); ok(c.toDataURL("image/jpeg", 0.85));
   };
   i.onerror = () => ok(src); i.src = src;
 });
+
+// Qualité d'export : 720p (rapide) ou 1080p (plus net, plus lourd pour le téléphone)
+const outSize = () => (state.quality === "1080p" ? { "9:16": [1080, 1920], "16:9": [1920, 1080], "1:1": [1080, 1080] } : { "9:16": [720, 1280], "16:9": [1280, 720], "1:1": [720, 720] })[state.ratio];
+const outBitrate = () => (state.quality === "1080p" ? 10e6 : 6e6);
+const qualityHTML = () => `<div><span class="lbl">Qualité d’export</span>${seg("q", ["720p", "1080p"], state.quality)}<p class="note" style="margin:6px 0 0">1080p donne une image plus nette, mais un fichier plus lourd et un export plus exigeant : essayez 720p si la vidéo saccade.</p></div>`;
+
+// Flux vidéo du canvas : un cadre est envoyé à chaque dessin (sinon une image fixe donne une vidéo quasi vide)
+function canvasFeed(c) {
+  const manual = typeof CanvasCaptureMediaStreamTrack !== "undefined" && "requestFrame" in CanvasCaptureMediaStreamTrack.prototype, cs = c.captureStream(manual ? 0 : 30), vt = cs.getVideoTracks()[0];
+  return { tracks: cs.getVideoTracks(), push: () => manual && vt.requestFrame() };
+}
 
 // Enregistrement vidéo : choix du format et affichage du résultat
 const recordMime = () => ["video/mp4;codecs=avc1.42E01E", "video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"].find((t) => MediaRecorder.isTypeSupported(t)) || "";
@@ -89,20 +100,35 @@ views.image = {
         <div style="flex:1;min-width:180px"><label for="style">Style</label>
           <select id="style"><option value="Photo réaliste">Photo réaliste</option><option value="Illustration">Illustration</option><option value="Cinéma">Cinéma</option><option value="Dessin animé">Dessin animé</option></select></div>
       </div>
+      <div style="margin:12px 0"><label for="char">Personnage</label><select id="char"></select>
+        <p class="note" style="margin:6px 0 0">Choisissez un personnage pour garder le même visage et les mêmes vêtements dans une nouvelle scène. Le résultat reste approximatif, et une image avec personnage consomme environ deux fois plus du quota gratuit.</p></div>
       <button id="gen" class="btn primary" type="button"></button>
       <p class="note" style="margin-top:10px">Images générées par IA. Le service est gratuit et limité : le quota du jour est partagé. Format carré, recadré selon le format choisi.</p>
-      <div id="gal" class="gallery"></div>`;
+      <div id="gal" class="gallery"></div>
+      <div id="clist"></div>`;
   },
   bind() {
     const refresh = () => {
       $("#gen").textContent = `Générer (${remaining()} restante${remaining() > 1 ? "s" : ""})`;
       const imgs = store.get("images", []);
       $("#gal").innerHTML = imgs.length ? imgs.map((i) => `<figure><img src="${i.src}" alt="${esc(i.prompt)}"><figcaption>${esc(i.prompt)}</figcaption>
-        <button class="btn mini" data-anim="${i.id}" type="button">Animer</button> <button class="btn mini danger" data-del="${i.id}" type="button">Retirer</button></figure>`).join("")
+        <button class="btn mini" data-anim="${i.id}" type="button">Animer</button> <button class="btn mini" data-char="${i.id}" type="button">Personnage +</button> <button class="btn mini danger" data-del="${i.id}" type="button">Retirer</button></figure>`).join("")
         : `<div class="empty" style="grid-column:1/-1">Aucune image pour l’instant. Écrivez une description, puis touchez Générer.</div>`;
       $$("[data-anim]").forEach((b) => (b.onclick = () => { state.vimg = imgs.find((i) => i.id === b.dataset.anim).src; location.hash = "#/video"; }));
       $$("[data-del]").forEach((b) => (b.onclick = () => { store.set("images", imgs.filter((i) => i.id !== b.dataset.del)); refresh(); }));
+      $$("[data-char]").forEach((b) => (b.onclick = async () => {
+        const name = (prompt("Nom du personnage / اسم الشخصية") || "").trim().slice(0, 30); if (!name) return;
+        const cs = store.get("characters", []); cs.unshift({ id: uid(), name, ref: await shrink(imgs.find((i) => i.id === b.dataset.char).src, 480) });
+        store.set("characters", cs.slice(0, 6)); chars(); toast("Personnage enregistré.");
+      }));
     };
+    const chars = () => {
+      const cs = store.get("characters", []), cur = $("#char").value;
+      $("#char").innerHTML = `<option value="">Aucun personnage</option>` + cs.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join(""); $("#char").value = cs.some((c) => c.id === cur) ? cur : "";
+      $("#clist").innerHTML = cs.length ? `<h2>Mes personnages</h2><div class="gallery">${cs.map((c) => `<figure><img src="${c.ref}" alt="${esc(c.name)}"><figcaption>${esc(c.name)}</figcaption><button class="btn mini danger" data-cd="${c.id}" type="button">Supprimer</button></figure>`).join("")}</div>` : "";
+      $$("[data-cd]").forEach((b) => (b.onclick = () => { store.set("characters", store.get("characters", []).filter((c) => c.id !== b.dataset.cd)); chars(); }));
+    };
+    chars();
     bindSeg("ratio", (v) => (state.ratio = v));
     $("#gen").onclick = async () => {
       const prompt = $("#prompt").value.trim();
@@ -111,7 +137,7 @@ views.image = {
       const btn = $("#gen"); btn.disabled = true; btn.textContent = "Génération en cours…";
       try {
         const r = await fetch(AI_URL, { method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ prompt: `${prompt}, ${STYLE_HINT[$("#style").value]}` }) });
+          body: JSON.stringify({ prompt: `${prompt}, ${STYLE_HINT[$("#style").value]}`, ratio: state.ratio, ref: store.get("characters", []).find((c) => c.id === $("#char").value)?.ref }) });
         const d = await r.json().catch(() => ({}));
         if (!r.ok || !d.image) throw new Error(d.error || "Erreur du service d’images.");
         const imgs = store.get("images", []);
@@ -142,6 +168,7 @@ views.video = {
           <div><label for="motion">Mouvement</label><select id="motion"><option value="zin">Zoom avant</option><option value="zout">Zoom arrière</option><option value="pl">Panoramique vers la droite</option><option value="pr">Panoramique vers la gauche</option></select></div>
           <div><label for="dur">Durée : <span id="durv">4</span> s</label><input id="dur" type="range" min="2" max="10" value="4"></div>
           <div><label for="amt">Intensité : <span id="amtv">30</span> %</label><input id="amt" type="range" min="10" max="40" value="30"></div>
+          ${qualityHTML()}
           <button id="play" class="btn primary" type="button">Lire l’aperçu</button>
           <button id="exp" class="btn" type="button">Exporter la vidéo</button>
           <div id="result"></div>
@@ -155,6 +182,7 @@ views.video = {
     $("#vfile").onchange = (e) => { const f = e.target.files[0]; if (f) setImg(URL.createObjectURL(f)); };
     $$("[data-pick]").forEach((b) => (b.onclick = () => setImg(store.get("images", []).find((i) => i.id === b.dataset.pick).src)));
     bindSeg("ratio", (v) => { state.ratio = v; $("#vframe").style.cssText = frameStyle(v); });
+    bindSeg("q", (v) => (state.quality = v));
     $("#dur").oninput = (e) => ($("#durv").textContent = e.target.value);
     $("#amt").oninput = (e) => ($("#amtv").textContent = e.target.value);
     $("#play").onclick = () => {
@@ -169,21 +197,21 @@ views.video = {
       if (img.hidden) return toast("Choisissez d’abord une image.");
       if (!window.MediaRecorder) return toast("Export non pris en charge par ce navigateur.");
       const btn = $("#exp"), dur = +$("#dur").value, k = $("#amt").value / 100, s = 1 + k, p = k * 0.45;
-      const [W, H] = RATIOS[state.ratio].px, c = document.createElement("canvas"); c.width = W; c.height = H;
-      const ctx = c.getContext("2d"), base = Math.max(W / img.naturalWidth, H / img.naturalHeight);
+      const [W, H] = outSize(), c = document.createElement("canvas"); c.width = W; c.height = H;
+      const feed = canvasFeed(c), ctx = c.getContext("2d"), base = Math.max(W / img.naturalWidth, H / img.naturalHeight);
       const dw = img.naturalWidth * base, dh = img.naturalHeight * base;
       const [[s0, x0], [s1, x1]] = { zin: [[1, 0], [s, 0]], zout: [[s, 0], [1, 0]], pl: [[s, -p], [s, p]], pr: [[s, p], [s, -p]] }[$("#motion").value];
       const draw = (q) => {
         const e = q < 0.5 ? 2 * q * q : 1 - 2 * (1 - q) ** 2; // départ et arrivée en douceur
         ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H); ctx.save();
         ctx.translate(W / 2 + (x0 + (x1 - x0) * e) * W, H / 2); const z = s0 + (s1 - s0) * e; ctx.scale(z, z);
-        ctx.drawImage(img, -dw / 2, -dh / 2, dw, dh); ctx.restore();
+        ctx.drawImage(img, -dw / 2, -dh / 2, dw, dh); ctx.restore(); feed.push();
       };
       const mime = recordMime();
       btn.disabled = true; $("#result").innerHTML = "";
       try {
         draw(0);
-        const rec = new MediaRecorder(c.captureStream(30), mime ? { mimeType: mime, videoBitsPerSecond: 6e6 } : {}), chunks = [];
+        const rec = new MediaRecorder(new MediaStream(feed.tracks), mime ? { mimeType: mime, videoBitsPerSecond: outBitrate() } : {}), chunks = [];
         rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
         const stopped = new Promise((ok) => (rec.onstop = ok));
         rec.start(); const t0 = performance.now();
@@ -305,18 +333,26 @@ async function musicBuffer(ac) {
   return musicCache.get(key);
 }
 
+const voiceCache = new Map();
+async function voiceBuffer(ac) {
+  const v = state.voice; if (!v) return null;
+  if (!voiceCache.has(v.url)) voiceCache.set(v.url, await ac.decodeAudioData(await (await fetch(v.url)).arrayBuffer()));
+  return voiceCache.get(v.url);
+}
+
 // Assemble tous les clips dans l'ordre, avec leur son, la musique et les transitions, et enregistre le résultat
 async function renderMontage(onProgress) {
-  const [W, H] = RATIOS[state.ratio].px, c = document.createElement("canvas"), prev = document.createElement("canvas");
+  const [W, H] = outSize(), c = document.createElement("canvas"), prev = document.createElement("canvas");
   c.width = prev.width = W; c.height = prev.height = H;
-  const ctx = c.getContext("2d"), pctx = prev.getContext("2d"), total = totalLen(), ac = new (window.AudioContext || window.webkitAudioContext)(), dest = ac.createMediaStreamDestination();
+  const feed = canvasFeed(c), ctx = c.getContext("2d"), pctx = prev.getContext("2d"), total = totalLen(), ac = new (window.AudioContext || window.webkitAudioContext)(), dest = ac.createMediaStreamDestination();
   await ac.resume(); const media = new Map();
+  { const o = ac.createOscillator(), g = ac.createGain(); g.gain.value = 0; o.connect(g).connect(dest); o.start(); } // piste silencieuse : garde l'horloge du fichier même sans aucun son
   for (const k of state.clips) {
     const m = k.type === "video" ? await loadVideo(k.url) : await loadImage(k.url);
     if (k.type === "video") ac.createMediaElementSource(m).connect(dest);
     media.set(k.id, m);
   }
-  const music = await musicBuffer(ac); pctx.fillStyle = "#000"; pctx.fillRect(0, 0, W, H);
+  const music = await musicBuffer(ac), voice = state.voice ? await voiceBuffer(ac) : null; pctx.fillStyle = "#000"; pctx.fillRect(0, 0, W, H);
   const draw = (k, m, el) => {
     const tp = k.trans !== "none" && el < TRANS ? (el / TRANS) ** 2 * (3 - 2 * (el / TRANS)) : 1;
     const w0 = k.type === "video" ? m.videoWidth : m.naturalWidth, h0 = k.type === "video" ? m.videoHeight : m.naturalHeight, s = Math.max(W / w0, H / h0);
@@ -326,18 +362,25 @@ async function renderMontage(onProgress) {
     if (tp < 1 && k.trans === "slide") ctx.translate((1 - tp) * W, 0);
     if (tp < 1 && k.trans === "zoom") { const z = 1.3 - 0.3 * tp; ctx.translate(W / 2, H / 2); ctx.scale(z, z); ctx.translate(-W / 2, -H / 2); }
     if (tp < 1 && (k.trans === "fade" || k.trans === "zoom")) ctx.globalAlpha = tp;
-    ctx.drawImage(m, (W - w0 * s) / 2, (H - h0 * s) / 2, w0 * s, h0 * s); drawText(ctx, W, H, k); drawSub(ctx, W, H, k, k.type === "video" ? m.currentTime : 0); ctx.restore();
+    ctx.drawImage(m, (W - w0 * s) / 2, (H - h0 * s) / 2, w0 * s, h0 * s); drawText(ctx, W, H, k); drawSub(ctx, W, H, k, k.type === "video" ? m.currentTime : 0); ctx.restore(); feed.push();
   };
-  const mime = recordMime(), stream = new MediaStream([...c.captureStream(30).getVideoTracks(), ...dest.stream.getAudioTracks()]);
-  const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 6e6 } : {}), chunks = [];
+  const mime = recordMime(), stream = new MediaStream([...feed.tracks, ...dest.stream.getAudioTracks()]);
+  const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: outBitrate() } : {}), chunks = [];
   rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
   const stopped = new Promise((ok) => (rec.onstop = ok));
   draw(state.clips[0], media.get(state.clips[0].id), 0); rec.start(); let done = 0;
-  if (music) { // la musique tourne en boucle, puis s'éteint sur la dernière seconde et demie
-    const g = ac.createGain(), src = ac.createBufferSource(), t0 = ac.currentTime, v = state.musicVol;
+  const vs = state.voice?.start ?? 0, ve = voice ? vs + voice.duration : 0;
+  if (music) { // la musique tourne en boucle, baisse quand la voix parle, puis s'éteint sur la dernière seconde et demie
+    const g = ac.createGain(), src = ac.createBufferSource(), t0 = ac.currentTime, v = state.musicVol, lvl = (t) => (voice && t >= vs && t < ve ? v * 0.35 : v);
     src.buffer = music; src.loop = true; src.connect(g).connect(dest);
-    g.gain.setValueAtTime(v, t0); g.gain.setValueAtTime(v, t0 + Math.max(0, total - 1.5)); g.gain.linearRampToValueAtTime(0, t0 + total);
+    g.gain.setValueAtTime(v, t0);
+    if (voice) { g.gain.setValueAtTime(v, t0 + Math.max(0, vs - 0.25)); g.gain.linearRampToValueAtTime(v * 0.35, t0 + vs); g.gain.setValueAtTime(v * 0.35, t0 + ve); g.gain.linearRampToValueAtTime(v, t0 + ve + 0.3); }
+    const f = Math.max(0, total - 1.5); g.gain.setValueAtTime(lvl(f), t0 + f); g.gain.linearRampToValueAtTime(0, t0 + total);
     src.start(); src.stop(t0 + total + 0.3);
+  }
+  if (voice) { // la voix off, à l'instant choisi
+    const g = ac.createGain(), src = ac.createBufferSource(), t0 = ac.currentTime; g.gain.value = state.voice.vol;
+    src.buffer = voice; src.connect(g).connect(dest); src.start(t0 + vs);
   }
   for (const k of state.clips) {
     const m = media.get(k.id), len = clipLen(k);
@@ -372,11 +415,18 @@ views.editor = {
           <div><span class="lbl">Format</span>${seg("ratio", Object.keys(RATIOS), state.ratio)}</div>
           <div><label class="btn" for="efile">Importer des clips</label><input id="efile" type="file" accept="video/*,image/*" multiple hidden></div>
           <div id="cpanel"></div>
+          <div class="card panel"><strong>Voix off</strong>
+            <div class="row" style="margin:0"><button id="vrec" class="btn mini" type="button">● Enregistrer</button><button id="vplay" class="btn mini" type="button">Écouter</button><button id="vdel" class="btn mini danger" type="button">Supprimer</button></div>
+            <div class="note" id="vinfo"></div>
+            <div><label>Début de la voix : <span id="vsv">${(state.voice?.start ?? 0).toFixed(1)}</span> s</label><input id="vst" type="range" min="0" max="120" step="0.5" value="${state.voice?.start ?? 0}"></div>
+            <div><label>Volume de la voix : <span id="vvv">${Math.round((state.voice?.vol ?? 1) * 100)}</span> %</label><input id="vvol" type="range" min="0" max="150" value="${Math.round((state.voice?.vol ?? 1) * 100)}"></div>
+            <p class="note">La voix off est ajoutée à l’export, à l’instant choisi. La musique baisse toute seule quand vous parlez. Un nouvel enregistrement remplace le précédent.</p></div>
           <div class="card panel"><strong>Musique</strong>${seg("mus", Object.keys(MUS), musLabel())}
             <div><label class="btn mini" for="mfile">Importer ma musique</label><input id="mfile" type="file" accept="audio/*" hidden> <span class="note" id="mname">${state.music?.kind === "file" ? esc(state.music.name) : ""}</span></div>
             <div><label>Volume : <span id="mvv">${Math.round(state.musicVol * 100)}</span> %</label><input id="mvol" type="range" min="0" max="100" value="${Math.round(state.musicVol * 100)}"></div>
             <button id="mplay" class="btn mini" type="button">Écouter</button>
             <p class="note">Les musiques proposées sont créées par votre téléphone (libres de droits). Pour vos propres fichiers, vérifiez que vous avez le droit de les utiliser. La musique se mélange au son des vidéos et s’éteint doucement à la fin.</p></div>
+          ${qualityHTML()}
           <button id="eexp" class="btn primary" type="button">Exporter le montage</button>
           <div id="eresult"></div>
           <button id="esave" class="btn" type="button">Enregistrer dans la bibliothèque</button>
@@ -447,6 +497,7 @@ views.editor = {
       $("#cl").onclick = () => move(-1); $("#cr").onclick = () => move(1);
       $("#cdel").onclick = () => { URL.revokeObjectURL(c.url); state.clips = state.clips.filter((x) => x !== c); state.sel = state.clips.at(-1)?.id ?? null; timeline(); panel(); preview(); };
     };
+    bindSeg("q", (v) => (state.quality = v));
     $("#pname").oninput = (e) => (state.name = e.target.value);
     bindSeg("ratio", (v) => { state.ratio = v; $("#eframe").style.cssText = frameStyle(v); });
     $("#efile").onchange = async (e) => {
@@ -460,6 +511,33 @@ views.editor = {
       }
       e.target.value = ""; timeline(); panel(); preview();
     };
+    let mr = null, rtimer = null, va = null;
+    const vinfo = () => { $("#vinfo").textContent = state.voice ? `Voix enregistrée · ${fmt(state.voice.dur)}` : "Aucun enregistrement."; };
+    const stopVa = () => { if (va) { va.pause(); va = null; $("#vplay").textContent = "Écouter"; } };
+    addEventListener("hashchange", () => { if (mr) mr.stop(); stopVa(); }, { once: true });
+    $("#vrec").onclick = async () => {
+      if (mr) return mr.stop(); stopVa();
+      let stream; try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { return toast("Micro refusé ou indisponible."); }
+      const chunks = [], t0 = performance.now(); mr = new MediaRecorder(stream);
+      mr.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+      mr.onstop = () => {
+        clearInterval(rtimer); stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(chunks, { type: mr.mimeType || "audio/webm" }), old = state.voice; mr = null;
+        if (old) URL.revokeObjectURL(old.url);
+        state.voice = { url: URL.createObjectURL(blob), dur: (performance.now() - t0) / 1000, start: old?.start ?? 0, vol: old?.vol ?? 1 };
+        $("#vrec").textContent = "● Enregistrer"; vinfo();
+      };
+      mr.start(); $("#vrec").textContent = "■ Arrêter";
+      rtimer = setInterval(() => { const s = (performance.now() - t0) / 1000; $("#vinfo").textContent = `Enregistrement… ${fmt(s)}`; if (s > 300) mr.stop(); }, 250);
+    };
+    $("#vplay").onclick = () => {
+      if (va) return stopVa(); if (!state.voice) return toast("Enregistrez d’abord votre voix.");
+      va = new Audio(state.voice.url); va.volume = Math.min(1, state.voice.vol); va.onended = stopVa; va.play(); $("#vplay").textContent = "Arrêter";
+    };
+    $("#vdel").onclick = () => { if (state.voice) URL.revokeObjectURL(state.voice.url); stopVa(); state.voice = null; vinfo(); };
+    $("#vst").oninput = (e) => { $("#vsv").textContent = (+e.target.value).toFixed(1); if (state.voice) state.voice.start = +e.target.value; };
+    $("#vvol").oninput = (e) => { $("#vvv").textContent = e.target.value; if (state.voice) state.voice.vol = e.target.value / 100; };
+    vinfo();
     let pv = null; // écoute de la musique choisie
     const stopPv = () => { if (pv) { pv.src.stop(); pv.ac.close(); pv = null; $("#mplay").textContent = "Écouter"; } };
     addEventListener("hashchange", stopPv, { once: true });
